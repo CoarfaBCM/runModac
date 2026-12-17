@@ -40,7 +40,9 @@ myStatTest <- function(exprs,
       stop(cat("\n######## ERROR WITH COMPARISON NAME:", comparison,"########",
                "\n######## T-test comparison name format is 'test_over_control' ########\n"))
     }
-    all.pvals <- apply(exprs, 2, function(x) {ifelse(var(x, na.rm = T) > 0,
+    # constant features get p = 1. The cutoff scales with the values: a variance below
+    # 1e-20 x mean^2 is only computer rounding noise (e.g. IQR on a 2-feature sheet gives +/-1)
+    all.pvals <- apply(exprs, 2, function(x) {ifelse(var(x, na.rm = T) > 1e-20 * mean(abs(x), na.rm = T)^2,
                                                      t.test(x~meta[,1], na.rm = T)$p.value,
                                                      1)})
     
@@ -92,7 +94,8 @@ myStatTest <- function(exprs,
                paste0(outdir,"FullReport_",test,"_",comparison,".xlsx"),
                rowNames = F, overwrite = T)
   } else if (test == "anova") {
-    all.pvals <- apply(exprs, 2, function(x) {ifelse(var(x, na.rm = T) > 0,
+    # same constant-feature cutoff as the t-test above
+    all.pvals <- apply(exprs, 2, function(x) {ifelse(var(x, na.rm = T) > 1e-20 * mean(abs(x), na.rm = T)^2,
                                                      summary(aov(x~meta[,1], na.rm = T))[[1]][["Pr(>F)"]][1],
                                                      1)}) # ANOVA test across study sites for each chemical
     all.fdr <- p.adjust(all.pvals, method = "BH") # FDR correction
