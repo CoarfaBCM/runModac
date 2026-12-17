@@ -1,4 +1,4 @@
-normISTD <- function(inputdf, comparisonsFile, myoutdir, mymethod) {
+normISTD <- function(inputdf, comparisonsFile, myoutdir, mymethod, qc_offset = 0) {
   
   istd.info <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", skip = 9), check.rows = F))
   rownames(istd.info) <- istd.info$tab
@@ -11,7 +11,7 @@ normISTD <- function(inputdf, comparisonsFile, myoutdir, mymethod) {
   linearTF <- input_space == "log2" & diff_space == "linear"
   
   # saving qc row start idx
-  qc.idx <- as.numeric(settings["QC_row",1])-1
+  qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset # qc_offset = 1 when a class row sits above the header
   if (is.na(qc.idx) | qc.idx > nrow(inputdf)) {
     inputdf.noqc <- inputdf
   } else {
