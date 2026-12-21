@@ -1,5 +1,13 @@
-preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAreRows = T, replaceNA = NULL, replaceZeros = NULL) {
-  
+preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAreRows = T, replaceNA = NULL, replaceZeros = NULL, type = "metabolomics") {
+
+  # targeted lipidomics: each sheet has a lipid class row above the header (from splitLipidomics.R)
+  classRow <- type == "targeted-lipidomics"
+  if (classRow && !samplesAreRows) {
+    stop("type = 'targeted-lipidomics' requires samplesAreRows = TRUE (the layout splitLipidomics.R writes).")
+  }
+  qc_offset <- as.numeric(classRow) # QC_row counts the class row, so data rows start one row lower
+  all.classes <- c()
+
   all.methods <- excel_sheets(inputFile)
   settings <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", n_max = 9, col_names = F), row.names = 1, check.rows = F))
   normalization <- settings["normalization",1]
@@ -26,8 +34,18 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
     myoutdir <- paste(outdir,"QA_plots",sep = "/")
     
     # reading in expression data per method
-    inputdf <- suppressMessages(data.frame(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA")), row.names = 1, check.rows = F, check.names = F))
-    
+    inputdf <- suppressMessages(data.frame(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA"), skip = qc_offset), row.names = 1, check.rows = F, check.names = F))
+
+    # reading the lipid class row (row 1) and keeping a lipid -> class map
+    if (classRow) {
+      sheetAll <- suppressMessages(read_excel(inputFile, sheet = mymethod, col_names = FALSE, col_types = "text"))
+      if (!identical(as.character(unlist(sheetAll[2, -1])), colnames(inputdf))) {
+        stop("Sheet '", mymethod, "': row 1 must be the lipid class row and row 2 the column names.")
+      }
+      cls <- setNames(as.character(unlist(sheetAll[1, -1])), colnames(inputdf))
+      all.classes <- c(all.classes, cls[!is.na(cls)]) # ISTD columns have no class
+    }
+
     if (!samplesAreRows) {
       inputdf <- data.frame(t(inputdf), check.rows = F, check.names = F)
     }
@@ -76,7 +94,7 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
       all.qc.num <- 0
     } else {
       # saving qc row start idx
-      qc.idx <- as.numeric(settings["QC_row",1])-1
+      qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset
       if (is.na(qc.idx) | qc.idx > nrow(inputdf)) {
         all.exprs.raw[[i]] <- rawdf
       } else {
@@ -88,7 +106,8 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
         tempdf <- normISTD(inputdf = inputdf,
                            comparisonsFile = comparisonsFile,
                            myoutdir = myoutdir,
-                           mymethod = mymethod)
+                           mymethod = mymethod,
+                           qc_offset = qc_offset)
         
         inputdf <- tempdf$data
         all.istd <- c(all.istd, tempdf$istd)
@@ -99,7 +118,8 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
       if (normalization == "iqr") {
         source(paste0(scriptPath,"/normIQR.R"))
         tempdf <- normIQR(inputdf = inputdf,
-                          comparisonsFile = comparisonsFile)
+                          comparisonsFile = comparisonsFile,
+                          qc_offset = qc_offset)
         
         inputdf <- tempdf$data
         all.istd <- 0
@@ -230,5 +250,6 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
               istd = all.istd,
               cv = all.cv,
               qc_num = all.qc.num,
-              methods = all.methods))
+              methods = all.methods,
+              classes = all.classes))
 }

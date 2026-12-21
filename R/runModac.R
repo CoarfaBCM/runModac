@@ -1,7 +1,7 @@
 
 runModac <- function(inputFile, # path to input data Excel file
                      comparisonsFile, # path to Excel file defining comparisons, groups, and settings
-                     type, # analysis type: "metabolomics", "rppa", "biocrates", or "none"
+                     type, # analysis type: "metabolomics", "targeted-lipidomics", "rppa", "biocrates", or "none". "targeted-lipidomics" = metabolomics plus a lipid class row on top of each input sheet (written by splitLipidomics.R with classRow = TRUE); adds QA_plots/boxplot_lipid_classes
                      outdir = "results", # directory where all outputs are written
                      project_title = "Report", # title shown on the PPTX report
                      project_subtitle = "by", # subtitle shown on the PPTX report
@@ -109,7 +109,8 @@ runModac <- function(inputFile, # path to input data Excel file
                             scriptPath = scriptPath,
                             samplesAreRows = samplesAreRows,
                             replaceNA = replaceNA,
-                            replaceZeros = replaceZeros)
+                            replaceZeros = replaceZeros,
+                            type = type)
     }
     print(cat("##### Preprocessing complete #####\n\n"))
     
@@ -136,7 +137,45 @@ runModac <- function(inputFile, # path to input data Excel file
     
     par(mar = mar.def)
     dev.off()
-    
+
+    # Boxplot of lipid class totals (targeted lipidomics only): per sample, the class's
+    # lipids are summed in linear space; one box per class across all samples (QC excluded,
+    # same data as the all-samples boxplot)
+    if (type == "targeted-lipidomics") {
+      settings <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", n_max = 9, col_names = F), row.names = 1, check.rows = F))
+      if (settings["normalization",1] == "iqr") {
+        # IQR output is a per-sample scaled score, not an abundance, so it cannot be summed
+        print(cat("##### Lipid class boxplot skipped: class totals are not meaningful for IQR-normalized data #####\n"))
+      } else {
+        diff_space <- settings["differential_analysis_space",1]
+        normdf <- exprsdf[["norm"]]
+        lineardf <- if (diff_space == "log2") 2^normdf else normdf
+        classes <- exprsdf[["classes"]][colnames(normdf)]
+        keep <- !is.na(classes)
+        class.totals <- sapply(split(colnames(normdf)[keep], classes[keep]), function(cols) {
+          x <- lineardf[, cols, drop = F]
+          ifelse(rowSums(!is.na(x)) > 0, rowSums(x, na.rm = T), NA) # sum of the lipids present
+        })
+        class.totals <- matrix(class.totals, nrow = nrow(normdf), dimnames = list(rownames(normdf), sort(unique(classes[keep]))))
+        if (diff_space == "log2") {
+          class.totals <- log2(class.totals)
+        }
+        mylab <- ifelse(diff_space == "log2", "Class total (log2 relative abundance)", "Class total (relative abundance)")
+
+        pdf(paste0(outdir,"/QA_plots/boxplot_lipid_classes.pdf"))
+        par(mar = mar.def + c(5,0,-3,0))
+        boxplot(class.totals, ylab = mylab, main = "Lipid class totals (all samples)", las = 2, outline = T)
+        dev.off()
+
+        jpeg(paste0(outdir,"/QA_plots/boxplot_lipid_classes.jpg"))
+        par(mar = mar.def + c(5,0,-3,0))
+        boxplot(class.totals, ylab = mylab, main = "Lipid class totals (all samples)", las = 2, outline = T)
+        dev.off()
+
+        par(mar = mar.def)
+      }
+    }
+
     # stop here if only normalization requested
     if (onlyNorm) {
       print("##### Normalization complete. No further downstream analysis requested. #####")

@@ -26,6 +26,12 @@
 #   row 3+ = data, one row per sample/injection
 #   col 1  = sample name
 #
+# Optional class row (classRow = TRUE): the core can add one more row ABOVE the
+# layout above, giving each lipid's class (e.g. PC, TAG, CER). Everything else
+# then moves down one row. The class row is copied to the top of every split
+# sheet, so runModac(type = "targeted-lipidomics") can plot class totals. One
+# ISTD may cover several classes; the class row is independent of the ISTDs.
+#
 # ISTD detection is derived entirely from the data - no hardcoded column
 # positions and no dependence on cell highlighting:
 #   1. The roster (unique non-NA values of row 1, after column 1) is the
@@ -185,6 +191,8 @@ detectIstdGroups <- function(row1, row2) {
 # istdFile,
 # iqrFile        : output filenames for the two workbooks
 # sheet          : sheet index or name to read from inputFile
+# classRow       : TRUE if the export has the lipid class row on top (see
+#                  header); it is then written as row 1 of every split sheet
 #
 # Sample names are copied verbatim from column 1 - this function does not
 # rewrite them. runModac carries sample names as row names and reads with
@@ -206,7 +214,8 @@ splitLipidomics <- function(inputFile,
                             methods = c("istd", "iqr"),
                             istdFile = "output_classes_split-ISTD.xlsx",
                             iqrFile = "output_classes_split-IQR.xlsx",
-                            sheet = 1) {
+                            sheet = 1,
+                            classRow = FALSE) {
 
   methods   <- checkMethods(methods)
   writeIstd <- "istd" %in% methods
@@ -219,11 +228,26 @@ splitLipidomics <- function(inputFile,
   if (!dir.exists(outDir)) dir.create(outDir, recursive = TRUE)
 
   raw <- openxlsx::read.xlsx(inputFile, sheet = sheet, colNames = FALSE)
-  if (nrow(raw) < 3) stop("Expected at least 3 rows (2 metadata rows + data).")
+  off <- if (classRow) 1L else 0L   # rows taken by the optional class row
+  if (nrow(raw) < 3 + off) {
+    stop("Expected at least ", 3 + off, " rows (", 2 + off, " metadata rows + data).")
+  }
 
-  row1 <- as.character(unlist(raw[1, ]))
-  row2 <- as.character(unlist(raw[2, ]))
-  dat  <- raw[3:nrow(raw), , drop = FALSE]
+  classes <- if (classRow) as.character(unlist(raw[1, ])) else NULL
+  row1 <- as.character(unlist(raw[1 + off, ]))
+  row2 <- as.character(unlist(raw[2 + off, ]))
+  dat  <- raw[(3 + off):nrow(raw), , drop = FALSE]
+
+  # Catch a wrong classRow setting here, before it surfaces as a confusing ISTD error.
+  if (!classRow && !any(grepl("ISTD", row1, ignore.case = TRUE)) &&
+      any(grepl("ISTD", row2, ignore.case = TRUE))) {
+    stop("Row 2 lists the ISTDs but row 1 does not: the export seems to have a lipid ",
+         "class row on top. Use classRow = TRUE.")
+  }
+  if (classRow && any(grepl("ISTD", classes, ignore.case = TRUE))) {
+    stop("Row 1 mentions ISTDs, so it looks like the ISTD roster rather than a class row. ",
+         "Use classRow = FALSE if the export has no class row.")
+  }
 
   # read.xlsx() returns every column as character because the two metadata rows
   # are text; restore the measurement columns to numeric so the output workbooks
@@ -244,6 +268,19 @@ splitLipidomics <- function(inputFile,
   message(sprintf("Detected %d ISTD groups covering %d lipid columns (%d samples).",
                   nrow(groups), sum(groups$n_lipids), nrow(dat)))
 
+  # Every lipid column needs a class; the ISTD columns may be blank.
+  if (classRow) {
+    lipidCols <- unlist(lapply(seq_len(nrow(groups)), function(i) {
+      if (groups$n_lipids[i] >= 1) groups$first[i]:groups$last[i]
+    }))
+    noClass <- lipidCols[is.na(classes[lipidCols]) | !nzchar(trimws(classes[lipidCols]))]
+    if (length(noClass)) {
+      stop("Blank lipid class in the class row (row 1) for: ",
+           paste(row2[noClass], collapse = ", "))
+    }
+    message(sprintf("Class row: %d classes.", length(unique(classes[lipidCols]))))
+  }
+
   # Sheet names come from the ISTD name; de-duplicate if cleaning collides.
   groups$sheet_name <- cleanName(groups$istd_name)
   if (anyDuplicated(groups$sheet_name)) {
@@ -262,12 +299,23 @@ splitLipidomics <- function(inputFile,
   }
   if (any(is.na(samples) | !nzchar(trimws(samples)))) {
     stop("Blank or missing sample name in column 1, row(s) ",
-         paste(which(is.na(samples) | !nzchar(trimws(samples))) + 2L, collapse = ", "),
+         paste(which(is.na(samples) | !nzchar(trimws(samples))) + 2L + off, collapse = ", "),
          " of the input sheet.")
   }
 
   wbIstd <- if (writeIstd) openxlsx::createWorkbook() else NULL
   wbIqr  <- if (writeIqr)  openxlsx::createWorkbook() else NULL
+
+  # Write one sheet; with classRow, the class row goes on row 1 above the header.
+  writeSheet <- function(wb, sheetName, out, cls) {
+    openxlsx::addWorksheet(wb, sheetName)
+    start <- 1
+    if (classRow) {
+      openxlsx::writeData(wb, sheetName, as.data.frame(t(c(NA, cls))), colNames = FALSE)
+      start <- 2
+    }
+    openxlsx::writeData(wb, sheetName, out, startRow = start, colNames = TRUE)
+  }
 
   for (i in seq_len(nrow(groups))) {
     if (groups$n_lipids[i] < 1) next
@@ -281,17 +329,17 @@ splitLipidomics <- function(inputFile,
                         check.names = FALSE, stringsAsFactors = FALSE)
     colnames(block) <- c(row2[lipidCols], groups$istd_name[i])
 
+    lipidClasses <- if (classRow) classes[lipidCols] else NULL
+
     if (writeIstd) {
       out <- cbind(Sample.Name = samples, block, stringsAsFactors = FALSE)
-      openxlsx::addWorksheet(wbIstd, sheetName)
-      openxlsx::writeData(wbIstd, sheetName, out, colNames = TRUE)
+      writeSheet(wbIstd, sheetName, out, c(lipidClasses, NA))   # ISTD column: no class
     }
     if (writeIqr) {
       out <- cbind(Sample.Name = samples,
                    block[, -ncol(block), drop = FALSE],
                    stringsAsFactors = FALSE)
-      openxlsx::addWorksheet(wbIqr, sheetName)
-      openxlsx::writeData(wbIqr, sheetName, out, colNames = TRUE)
+      writeSheet(wbIqr, sheetName, out, lipidClasses)
     }
 
     message(sprintf("  [%2d] %-31s %3d lipids + 1 ISTD", i, sheetName, groups$n_lipids[i]))
@@ -407,6 +455,7 @@ writeNormSettings <- function(groups,
 # splitDir    : directory for the split workbook(s)
 # settingsDir : directory for the settings file(s) (defaults to splitDir)
 # methods     : "istd", "iqr", or both (default)
+# classRow    : TRUE if the export has the lipid class row on top (see header)
 #
 # The four *File arguments override the output filenames, for projects that name
 # their inputs per request. Defaults match the underlying writers.
@@ -418,6 +467,7 @@ prepLipidomics <- function(inputFile,
                            methods = c("istd", "iqr"),
                            cvCutoff = 2,
                            sheet = 1,
+                           classRow = FALSE,
                            splitIstdFile = "output_classes_split-ISTD.xlsx",
                            splitIqrFile = "output_classes_split-IQR.xlsx",
                            settingsIstdFile = "settings-ISTD.xlsx",
@@ -429,7 +479,8 @@ prepLipidomics <- function(inputFile,
                             methods = methods,
                             istdFile = splitIstdFile,
                             iqrFile = splitIqrFile,
-                            sheet = sheet)
+                            sheet = sheet,
+                            classRow = classRow)
   writeNormSettings(groups = groups,
                     outDir = settingsDir,
                     methods = methods,
