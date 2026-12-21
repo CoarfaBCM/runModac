@@ -1,7 +1,7 @@
 normIQR <- function(inputdf, comparisonsFile, qc_offset = 0) {
 
   settings <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", n_max = 9, col_names = F), row.names = 1, check.rows = F))
-  qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset # qc_offset = 1 when a class row sits above the header
+  qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset # qc_offset = 1 when a class row or HMDB ID row/column sits before the data
   input_space <- settings["input_data_space",1]
   diff_space <- settings["differential_analysis_space",1]
   
