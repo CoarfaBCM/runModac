@@ -11,7 +11,7 @@ normISTD <- function(inputdf, comparisonsFile, myoutdir, mymethod, qc_offset = 0
   linearTF <- input_space == "log2" & diff_space == "linear"
   
   # saving qc row start idx
-  qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset # qc_offset = 1 when a class row sits above the header
+  qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset # qc_offset = 1 when a class row or HMDB ID row/column sits before the data
   if (is.na(qc.idx) | qc.idx > nrow(inputdf)) {
     inputdf.noqc <- inputdf
   } else {

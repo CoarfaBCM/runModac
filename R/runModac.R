@@ -6,7 +6,7 @@ runModac <- function(inputFile, # path to input data Excel file
                      project_title = "Report", # title shown on the PPTX report
                      project_subtitle = "by", # subtitle shown on the PPTX report
                      heatmap_color_scale = c("blue", "black", "yellow"), # low/mid/high colors for heatmaps
-                     samplesAreRows = T, # TRUE if input sheets have samples as rows (FALSE if transposed)
+                     samplesAreRows = T, # TRUE if input sheets have samples as rows (FALSE if transposed). Optional HMDB IDs: a row (TRUE) or column (FALSE) in position 1 or 2 whose first cell starts with "HMDB", in every sheet; reports get an HMDBID column
                      sampleIDRow = 2, # which metadata row/column holds sample IDs (used for RPPA aggregation)
                      max_missing_frac = 1, # missingness filter: drop a feature if >(max_missing_frac*100)% missing in ANY comparison group (1 = off). A per-group "at least 2 non-missing" rule is always enforced.
                      min_signal = NULL, # drop a feature if no sample (raw) exceeds this signal cutoff (NULL = off)
@@ -503,6 +503,13 @@ runModac <- function(inputFile, # path to input data Excel file
                template_pptx_path = template_pptx_path)
     
     writeLines(capture.output(sessionInfo()), paste0(outdir,"/sessionInfo.txt"))
+    }
+
+    # HMDB IDs from the input (if any): added as an HMDBID column to the report tables last,
+    # after every step that reads those tables has run
+    if (length(exprsdf[["ids"]]) > 0) {
+      source(paste0(scriptPath,"/featureIDs.R"))
+      addFeatureIDs(outdir = outdir, ids = exprsdf[["ids"]])
     }
   }
   

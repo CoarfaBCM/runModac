@@ -10,6 +10,29 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
 
   all.methods <- excel_sheets(inputFile)
   settings <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", n_max = 9, col_names = F), row.names = 1, check.rows = F))
+
+  # optional HMDB ID row (samplesAreRows = TRUE) or column (FALSE), labelled "HMDB..." in its first cell;
+  # all sheets or none. Not used with the lipid class row.
+  source(paste0(scriptPath,"/featureIDs.R"))
+  id.pos <- setNames(rep(0, length(all.methods)), all.methods)
+  if (!classRow) {
+    id.pos[] <- sapply(all.methods, function(m) findIdPosition(inputFile, m, samplesAreRows))
+  }
+  if (any(id.pos > 0) && !all(id.pos > 0)) {
+    stop("HMDB IDs found in sheet(s) ", paste(all.methods[id.pos > 0], collapse = ", "),
+         " but not in ", paste(all.methods[id.pos == 0], collapse = ", "), ". Either every sheet has the HMDB ID ",
+         ifelse(samplesAreRows, "row", "column"), " or none does.")
+  }
+  if (any(id.pos > 0)) {
+    print(cat("##### HMDB IDs found in", ifelse(samplesAreRows, "row", "column"), paste(unique(id.pos), collapse = "/"), "of each sheet #####\n"))
+  }
+  all.ids <- c()
+
+  # samples listed in the comparison sheets (for the QC_row guard)
+  comp.samples <- do.call(rbind, lapply(excel_sheets(comparisonsFile)[-1], function(s) {
+    meta <- suppressMessages(read_excel(comparisonsFile, trim_ws = T, sheet = s, skip = 3))
+    data.frame(sample = as.character(meta[[2]]), comparison = rep(s, nrow(meta)))
+  }))
   normalization <- settings["normalization",1]
   input_space <- settings["input_data_space",1]
   diff_space <- settings["differential_analysis_space",1]
@@ -34,7 +57,25 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
     myoutdir <- paste(outdir,"QA_plots",sep = "/")
     
     # reading in expression data per method
-    inputdf <- suppressMessages(data.frame(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA"), skip = qc_offset), row.names = 1, check.rows = F, check.names = F))
+    idpos <- id.pos[[mymethod]]
+    sheet_offset <- qc_offset + (idpos > 0) # QC_row also counts the HMDB ID row/column
+    if (idpos == 0) {
+      inputdf <- suppressMessages(data.frame(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA"), skip = qc_offset), row.names = 1, check.rows = F, check.names = F))
+    } else if (!samplesAreRows) {
+      # ID column 1 or 2; the other of the two holds the metabolite names
+      tempdf <- suppressMessages(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA")))
+      ids <- setNames(as.character(tempdf[[idpos]]), as.character(tempdf[[3 - idpos]]))
+      inputdf <- data.frame(tempdf[, -idpos], row.names = 1, check.rows = F, check.names = F)
+      all.ids <- c(all.ids, ids)
+    } else {
+      # ID row 1 (names in row 2) or row 2 (names in row 1); the data starts at row 3 either way
+      header <- names(suppressMessages(read_excel(inputFile, trim_ws = T, sheet = mymethod, skip = 2 - idpos, n_max = 0)))
+      inputdf <- suppressMessages(data.frame(read_excel(inputFile, trim_ws = T, sheet = mymethod, na = c("","N/A","NA"), skip = 2, col_names = header), row.names = 1, check.rows = F, check.names = F))
+      idrow <- suppressMessages(read_excel(inputFile, sheet = mymethod, col_names = FALSE, col_types = "text", skip = idpos - 1, n_max = 1))
+      ids <- as.character(unlist(idrow[1, -1]))
+      if (length(ids) != ncol(inputdf)) stop("Sheet '", mymethod, "': the HMDB ID row and the name row have different lengths.")
+      all.ids <- c(all.ids, setNames(ids, colnames(inputdf)))
+    }
 
     # reading the lipid class row (row 1) and keeping a lipid -> class map
     if (classRow) {
@@ -94,10 +135,17 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
       all.qc.num <- 0
     } else {
       # saving qc row start idx
-      qc.idx <- as.numeric(settings["QC_row",1])-1-qc_offset
+      qc.idx <- as.numeric(settings["QC_row",1])-1-sheet_offset
       if (is.na(qc.idx) | qc.idx > nrow(inputdf)) {
         all.exprs.raw[[i]] <- rawdf
       } else {
+        # QC_row guard: a sample treated as QC must not be one of the samples being compared
+        qc.in.comp <- comp.samples[comp.samples$sample %in% rownames(inputdf)[qc.idx:nrow(inputdf)], , drop = F]
+        if (nrow(qc.in.comp) > 0) {
+          stop("Sheet '", mymethod, "': QC_row = ", settings["QC_row",1], " treats these samples as QC, but they are listed in the comparisons: ",
+               paste0(qc.in.comp$sample, " (", qc.in.comp$comparison, ")", collapse = ", "),
+               ". Check QC_row: the Excel row (column for transposed input) of the first QC sample, counting any class or HMDB ID row/column.")
+        }
         all.exprs.raw[[i]] <- rawdf[-c(qc.idx:nrow(rawdf)),] 
       }
       
@@ -107,7 +155,7 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
                            comparisonsFile = comparisonsFile,
                            myoutdir = myoutdir,
                            mymethod = mymethod,
-                           qc_offset = qc_offset)
+                           qc_offset = sheet_offset)
         
         inputdf <- tempdf$data
         all.istd <- c(all.istd, tempdf$istd)
@@ -119,7 +167,7 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
         source(paste0(scriptPath,"/normIQR.R"))
         tempdf <- normIQR(inputdf = inputdf,
                           comparisonsFile = comparisonsFile,
-                          qc_offset = qc_offset)
+                          qc_offset = sheet_offset)
         
         inputdf <- tempdf$data
         all.istd <- 0
@@ -251,5 +299,6 @@ preProcess <- function(inputFile, comparisonsFile, outdir, scriptPath, samplesAr
               cv = all.cv,
               qc_num = all.qc.num,
               methods = all.methods,
-              classes = all.classes))
+              classes = all.classes,
+              ids = all.ids))
 }
