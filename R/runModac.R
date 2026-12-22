@@ -1,7 +1,7 @@
 
 runModac <- function(inputFile, # path to input data Excel file
                      comparisonsFile, # path to Excel file defining comparisons, groups, and settings
-                     type, # analysis type: "metabolomics", "targeted-lipidomics", "rppa", "biocrates", or "none". "targeted-lipidomics" = metabolomics plus a lipid class row on top of each input sheet (written by splitLipidomics.R with classRow = TRUE); adds QA_plots/boxplot_lipid_classes
+                     type, # analysis type: "metabolomics", "targeted-lipidomics", "rppa", "biocrates", or "none". "targeted-lipidomics" = metabolomics plus a lipid class row on top of each input sheet (written by splitLipidomics.R with classRow = TRUE); adds a class-wise analysis per comparison (report/Report_classes_*.xlsx, report/boxplots_classes_*.pdf)
                      outdir = "results", # directory where all outputs are written
                      project_title = "Report", # title shown on the PPTX report
                      project_subtitle = "by", # subtitle shown on the PPTX report
@@ -137,44 +137,6 @@ runModac <- function(inputFile, # path to input data Excel file
     
     par(mar = mar.def)
     dev.off()
-
-    # Boxplot of lipid class totals (targeted lipidomics only): per sample, the class's
-    # lipids are summed in linear space; one box per class across all samples (QC excluded,
-    # same data as the all-samples boxplot)
-    if (type == "targeted-lipidomics") {
-      settings <- suppressMessages(data.frame(read_excel(comparisonsFile, trim_ws = T, sheet = "settings", n_max = 9, col_names = F), row.names = 1, check.rows = F))
-      if (settings["normalization",1] == "iqr") {
-        # IQR output is a per-sample scaled score, not an abundance, so it cannot be summed
-        print(cat("##### Lipid class boxplot skipped: class totals are not meaningful for IQR-normalized data #####\n"))
-      } else {
-        diff_space <- settings["differential_analysis_space",1]
-        normdf <- exprsdf[["norm"]]
-        lineardf <- if (diff_space == "log2") 2^normdf else normdf
-        classes <- exprsdf[["classes"]][colnames(normdf)]
-        keep <- !is.na(classes)
-        class.totals <- sapply(split(colnames(normdf)[keep], classes[keep]), function(cols) {
-          x <- lineardf[, cols, drop = F]
-          ifelse(rowSums(!is.na(x)) > 0, rowSums(x, na.rm = T), NA) # sum of the lipids present
-        })
-        class.totals <- matrix(class.totals, nrow = nrow(normdf), dimnames = list(rownames(normdf), sort(unique(classes[keep]))))
-        if (diff_space == "log2") {
-          class.totals <- log2(class.totals)
-        }
-        mylab <- ifelse(diff_space == "log2", "Class total (log2 relative abundance)", "Class total (relative abundance)")
-
-        pdf(paste0(outdir,"/QA_plots/boxplot_lipid_classes.pdf"))
-        par(mar = mar.def + c(5,0,-3,0))
-        boxplot(class.totals, ylab = mylab, main = "Lipid class totals (all samples)", las = 2, outline = T)
-        dev.off()
-
-        jpeg(paste0(outdir,"/QA_plots/boxplot_lipid_classes.jpg"))
-        par(mar = mar.def + c(5,0,-3,0))
-        boxplot(class.totals, ylab = mylab, main = "Lipid class totals (all samples)", las = 2, outline = T)
-        dev.off()
-
-        par(mar = mar.def)
-      }
-    }
 
     # stop here if only normalization requested
     if (onlyNorm) {
@@ -387,6 +349,24 @@ runModac <- function(inputFile, # path to input data Excel file
                    rowNames = F, overwrite = T)
       }
       
+      # targeted lipidomics: class-wise analysis (class value per sample = average of its lipids)
+      if (type == "targeted-lipidomics") {
+        source(paste0(scriptPath,"/lipidClasses.R"))
+        lipidClassAnalysis(exprs = myexprs.norm,
+                           meta = mymeta,
+                           classes = exprsdf[["classes"]],
+                           test = mytest,
+                           request.type = type,
+                           comparison = mycomparison,
+                           group.ctrl.test = mygroups,
+                           group.colors = col_list$group[mygroups],
+                           diff.space = diff_space,
+                           compute.log2fc = compute_log2fc,
+                           normalization = settings["normalization",1],
+                           outdir = paste0(outdir, "/report/"),
+                           scriptPath = scriptPath)
+      }
+
       if (mytest == "t-test") {
         createDir(paste0(outdir,"/Rnk"))
         createDir(paste0(outdir,"/Signature"))
