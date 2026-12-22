@@ -29,8 +29,17 @@
 # Optional class row (classRow = TRUE): the core can add one more row ABOVE the
 # layout above, giving each lipid's class (e.g. PC, TAG, CER). Everything else
 # then moves down one row. The class row is copied to the top of every split
-# sheet, so runModac(type = "targeted-lipidomics") can plot class totals. One
-# ISTD may cover several classes; the class row is independent of the ISTDs.
+# sheet, so runModac(type = "targeted-lipidomics") can run its class-wise
+# analysis. One ISTD may cover several classes; the class row is independent of
+# the ISTDs.
+#
+# With the class row, the IQR workbook is split one sheet per CLASS (IQR is then
+# computed within each class); without it, one sheet per ISTD group as before.
+# Classes with fewer than 3 lipids get a warning: IQR on 1-2 values is degenerate
+# (2 lipids always become +/-1).
+#
+# Exports without ISTDs (IQR-only requests): class row + lipid names + data, with
+# no ISTD roster row and no ISTD columns. Needs classRow = TRUE and methods = "iqr".
 #
 # ISTD detection is derived entirely from the data - no hardcoded column
 # positions and no dependence on cell highlighting:
@@ -186,7 +195,8 @@ detectIstdGroups <- function(row1, row2) {
 # outDir         : directory for the output workbook(s) (created if absent)
 # methods        : which workbook(s) to write -
 #                    "istd" keeps each group's ISTD column (written last)
-#                    "iqr"  drops the ISTD column
+#                    "iqr"  drops the ISTD column; with classRow = TRUE it is
+#                           split one sheet per class instead of per ISTD
 #                  default c("istd", "iqr") writes both
 # istdFile,
 # iqrFile        : output filenames for the two workbooks
@@ -229,14 +239,26 @@ splitLipidomics <- function(inputFile,
 
   raw <- openxlsx::read.xlsx(inputFile, sheet = sheet, colNames = FALSE)
   off <- if (classRow) 1L else 0L   # rows taken by the optional class row
-  if (nrow(raw) < 3 + off) {
-    stop("Expected at least ", 3 + off, " rows (", 2 + off, " metadata rows + data).")
+  if (nrow(raw) < 2 + off) stop("Expected at least ", 2 + off, " rows.")
+
+  # With ISTDs: roster row + name row. Without ISTDs (IQR-only export): name row only.
+  hasIstd <- any(grepl("ISTD", c(unlist(raw[1 + off, ]), unlist(raw[2 + off, ])), ignore.case = TRUE))
+  nMeta <- if (hasIstd) 2L else 1L
+  if (!hasIstd && !classRow) {
+    stop("No ISTDs found in rows 1-2. An export without ISTDs needs the lipid class row ",
+         "(classRow = TRUE), so the IQR workbook can be split by class.")
+  }
+  if (!hasIstd && writeIstd) {
+    stop("No ISTDs found in the export, so the ISTD workbook can't be made. Use methods = \"iqr\".")
+  }
+  if (nrow(raw) < nMeta + off + 1) {
+    stop("Expected at least ", nMeta + off + 1, " rows (", nMeta + off, " metadata rows + data).")
   }
 
   classes <- if (classRow) as.character(unlist(raw[1, ])) else NULL
-  row1 <- as.character(unlist(raw[1 + off, ]))
-  row2 <- as.character(unlist(raw[2 + off, ]))
-  dat  <- raw[(3 + off):nrow(raw), , drop = FALSE]
+  row1 <- if (hasIstd) as.character(unlist(raw[1 + off, ])) else NULL
+  row2 <- as.character(unlist(raw[nMeta + off, ]))   # column names
+  dat  <- raw[(nMeta + off + 1):nrow(raw), , drop = FALSE]
 
   # Catch a wrong classRow setting here, before it surfaces as a confusing ISTD error.
   if (!classRow && !any(grepl("ISTD", row1, ignore.case = TRUE)) &&
@@ -263,16 +285,25 @@ splitLipidomics <- function(inputFile,
             call. = FALSE)
   }
 
-  groups <- detectIstdGroups(row1, row2)
-
-  message(sprintf("Detected %d ISTD groups covering %d lipid columns (%d samples).",
-                  nrow(groups), sum(groups$n_lipids), nrow(dat)))
+  if (hasIstd) {
+    groups <- detectIstdGroups(row1, row2)
+    message(sprintf("Detected %d ISTD groups covering %d lipid columns (%d samples).",
+                    nrow(groups), sum(groups$n_lipids), nrow(dat)))
+    allLipidCols <- unlist(lapply(seq_len(nrow(groups)), function(i) {
+      if (groups$n_lipids[i] >= 1) groups$first[i]:groups$last[i]
+    }))
+  } else {
+    allLipidCols <- 2:ncol(dat)
+    if (anyDuplicated(row2[allLipidCols])) {
+      stop("Duplicate lipid names in the name row: ",
+           paste(unique(row2[allLipidCols][duplicated(row2[allLipidCols])]), collapse = ", "))
+    }
+    message(sprintf("No ISTDs: %d lipid columns (%d samples).", length(allLipidCols), nrow(dat)))
+  }
 
   # Every lipid column needs a class; the ISTD columns may be blank.
   if (classRow) {
-    lipidCols <- unlist(lapply(seq_len(nrow(groups)), function(i) {
-      if (groups$n_lipids[i] >= 1) groups$first[i]:groups$last[i]
-    }))
+    lipidCols <- allLipidCols
     noClass <- lipidCols[is.na(classes[lipidCols]) | !nzchar(trimws(classes[lipidCols]))]
     if (length(noClass)) {
       stop("Blank lipid class in the class row (row 1) for: ",
@@ -282,10 +313,12 @@ splitLipidomics <- function(inputFile,
   }
 
   # Sheet names come from the ISTD name; de-duplicate if cleaning collides.
-  groups$sheet_name <- cleanName(groups$istd_name)
-  if (anyDuplicated(groups$sheet_name)) {
-    groups$sheet_name <- make.unique(groups$sheet_name, sep = "_")
-    groups$sheet_name <- substr(groups$sheet_name, 1, 31)
+  if (hasIstd) {
+    groups$sheet_name <- cleanName(groups$istd_name)
+    if (anyDuplicated(groups$sheet_name)) {
+      groups$sheet_name <- make.unique(groups$sheet_name, sep = "_")
+      groups$sheet_name <- substr(groups$sheet_name, 1, 31)
+    }
   }
 
   # Sample names are used as written. runModac keys samples by name, so a
@@ -299,7 +332,7 @@ splitLipidomics <- function(inputFile,
   }
   if (any(is.na(samples) | !nzchar(trimws(samples)))) {
     stop("Blank or missing sample name in column 1, row(s) ",
-         paste(which(is.na(samples) | !nzchar(trimws(samples))) + 2L + off, collapse = ", "),
+         paste(which(is.na(samples) | !nzchar(trimws(samples))) + nMeta + off, collapse = ", "),
          " of the input sheet.")
   }
 
@@ -317,7 +350,7 @@ splitLipidomics <- function(inputFile,
     openxlsx::writeData(wb, sheetName, out, startRow = start, colNames = TRUE)
   }
 
-  for (i in seq_len(nrow(groups))) {
+  for (i in seq_len(if (hasIstd) nrow(groups) else 0)) {
     if (groups$n_lipids[i] < 1) next
 
     lipidCols <- groups$first[i]:groups$last[i]
@@ -335,7 +368,7 @@ splitLipidomics <- function(inputFile,
       out <- cbind(Sample.Name = samples, block, stringsAsFactors = FALSE)
       writeSheet(wbIstd, sheetName, out, c(lipidClasses, NA))   # ISTD column: no class
     }
-    if (writeIqr) {
+    if (writeIqr && !classRow) {   # with the class row, the IQR workbook is split by class below
       out <- cbind(Sample.Name = samples,
                    block[, -ncol(block), drop = FALSE],
                    stringsAsFactors = FALSE)
@@ -343,6 +376,27 @@ splitLipidomics <- function(inputFile,
     }
 
     message(sprintf("  [%2d] %-31s %3d lipids + 1 ISTD", i, sheetName, groups$n_lipids[i]))
+  }
+
+  # IQR workbook with the class row: one sheet per class (classes in order of first appearance)
+  if (writeIqr && classRow) {
+    clsList <- unique(classes[allLipidCols])
+    clsSheets <- cleanName(clsList)
+    if (anyDuplicated(clsSheets)) clsSheets <- substr(make.unique(clsSheets, sep = "_"), 1, 31)
+    nPerClass <- sapply(clsList, function(cl) sum(classes[allLipidCols] == cl))
+    if (any(nPerClass < 3)) {
+      warning("Classes with fewer than 3 lipids in the IQR workbook (IQR on 1-2 values is degenerate; ",
+              "2 lipids always become +/-1): ",
+              paste0(clsList[nPerClass < 3], " (", nPerClass[nPerClass < 3], ")", collapse = ", "), call. = FALSE)
+    }
+    for (k in seq_along(clsList)) {
+      cols <- allLipidCols[classes[allLipidCols] == clsList[k]]
+      block <- data.frame(dat[, cols, drop = FALSE], check.names = FALSE, stringsAsFactors = FALSE)
+      colnames(block) <- row2[cols]
+      out <- cbind(Sample.Name = samples, block, stringsAsFactors = FALSE)
+      writeSheet(wbIqr, clsSheets[k], out, classes[cols])
+    }
+    message(sprintf("IQR workbook: %d sheets, one per class.", length(clsList)))
   }
 
   if (writeIstd) {
@@ -356,6 +410,7 @@ splitLipidomics <- function(inputFile,
     message("Wrote ", p)
   }
 
+  if (!hasIstd) groups <- NULL   # no ISTD groups; writeNormSettings() only needs them for "istd"
   invisible(groups)
 }
 
