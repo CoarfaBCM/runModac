@@ -349,7 +349,7 @@ runModac <- function(inputFile, # path to input data Excel file
                    rowNames = F, overwrite = T)
       }
       
-      # targeted lipidomics: class-wise analysis (class value per sample = average of its lipids)
+      # targeted lipidomics: class-wise analysis (class value per sample = sum of its lipids)
       if (type == "targeted-lipidomics") {
         source(paste0(scriptPath,"/lipidClasses.R"))
         lipidClassAnalysis(exprs = myexprs.norm,

@@ -1,7 +1,7 @@
 # Class-wise analysis for targeted lipidomics (type = "targeted-lipidomics").
 #
 # For one comparison:
-#   1. class value per sample = average of the class's lipids present, taken in linear space
+#   1. class value per sample = sum of the class's lipids present, taken in linear space
 #      (2^x first when the analysis space is log2), then log2 again if the analysis space is log2
 #   2. stats with the comparison's own test (myStatTest: t-test or ANOVA), FDR across classes
 #   3. outputs in report/:
@@ -30,11 +30,11 @@ lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this compa
     return(invisible(NULL))
   }
 
-  # 1. class value per sample: average of the lipids present
+  # 1. class value per sample: sum of the lipids present (NA if none is present)
   lineardf <- if (diff.space == "log2") 2^exprs else exprs
   classdf <- sapply(split(colnames(exprs)[keep], cls[keep]), function(cols) {
     x <- lineardf[, cols, drop = F]
-    ifelse(rowSums(!is.na(x)) > 0, rowMeans(x, na.rm = T), NA)
+    ifelse(rowSums(!is.na(x)) > 0, rowSums(x, na.rm = T), NA)
   })
   classdf <- matrix(classdf, nrow = nrow(exprs), dimnames = list(rownames(exprs), sort(unique(cls[keep]))))
   if (diff.space == "log2") {
@@ -64,9 +64,9 @@ lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this compa
 
   # 3. one boxplot page per class, in the style of the core's example
   if (normalization == "iqr") {
-    ylab <- "Average IQR-normalized value"
+    ylab <- "Total IQR-normalized value"
   } else {
-    ylab <- "Average relative abundance"
+    ylab <- "Total relative abundance"
   }
   if (diff.space == "log2") {
     ylab <- paste(ylab, "(log2)")
