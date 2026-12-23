@@ -6,8 +6,8 @@
 #   2. stats with the comparison's own test (myStatTest: t-test or ANOVA), FDR across classes
 #   3. outputs in report/:
 #        Report_classes_<test>_<comparison>.xlsx  (class, pval, fdr, fold changes)
-#        boxplots_classes_<comparison>.pdf        (one page per class, base R style like boxplots_features:
-#                                                  groups, sample dots, p and FDR in the title)
+#        boxplots_classes_<comparison>.pdf        (4 classes per page in a 2x2 grid, base R style like
+#                                                  boxplots_features: groups, sample dots, p and FDR in the title)
 
 lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this comparison's samples and lipids)
                                meta, # samples x group (column 1)
@@ -62,7 +62,7 @@ lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this compa
   unlink(tmpdir, recursive = T)
   report <- read.xlsx(reportfile, check.names = F)
 
-  # 3. one boxplot page per class, in the style of the core's example
+  # 3. one boxplot per class, 4 per page (2x2), in the style of the core's example
   if (normalization == "iqr") {
     ylab <- "Total IQR-normalized value"
   } else {
@@ -75,7 +75,13 @@ lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this compa
 
   # same base R style as the per-feature boxplots (myStatTest.R), plus sample dots and the p-value;
   # the y-axis covers every sample, so points the box hides as outliers stay visible
+  # group labels at 45 degrees, with the bottom margin sized to the longest group name
   pdf(paste0(outdir, "boxplots_classes_", comparison, ".pdf"))
+  par(mfrow = c(2, 2))
+  par(cex.axis = 0.5)
+  mai <- par("mai")
+  mai[1] <- max(strwidth(group.ctrl.test, units = "inches", cex = par("cex.axis"))) * sin(pi / 4) + 0.2
+  par(mai = mai)
   for (cl in colnames(classdf)) {
     group <- factor(meta[rownames(classdf), 1], levels = group.ctrl.test)
     value <- classdf[, cl]
@@ -91,7 +97,11 @@ lipidClassAnalysis <- function(exprs, # samples x lipids (normalized, this compa
             main = paste0(cl, " (p = ", fmt(r$pval), ", FDR = ", round(r$fdr, 2), ")"),
             las = 2,
             outline = F,
-            ylim = range(value, na.rm = T))
+            ylim = range(value, na.rm = T),
+            xaxt = "n")
+    axis(1, at = seq_along(group.ctrl.test), labels = FALSE)
+    text(seq_along(group.ctrl.test), par("usr")[3] - 0.03 * diff(par("usr")[3:4]), labels = group.ctrl.test,
+         srt = 45, adj = c(1, 1), xpd = TRUE, cex = par("cex.axis"))
     stripchart(value ~ group, vertical = T, method = "jitter", jitter = 0.08, pch = 16,
                col = adjustcolor("grey25", 0.7), add = T)
   }
